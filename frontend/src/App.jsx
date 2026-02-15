@@ -48,6 +48,7 @@ function App() {
   const [importFile, setImportFile] = useState(null);
   const [importMessage, setImportMessage] = useState({ type: '', text: '' });
   const [importResults, setImportResults] = useState(null);
+  const [importType, setImportType] = useState('usaa');
 
   // Fetch data on component mount
   useEffect(() => {
@@ -484,6 +485,106 @@ function App() {
     }
   };
 
+  const parseCSVLine = (line) => {
+    const result = [];
+    let current = '';
+    let inQuotes = false;
+
+    for (let i = 0; i < line.length; i++) {
+      const char = line[i];
+
+      if (char === '"') {
+        inQuotes = !inQuotes;
+      } else if (char === ',' && !inQuotes) {
+        result.push(current.trim());
+        current = '';
+      } else {
+        current += char;
+      }
+    }
+    result.push(current.trim());
+
+    return result;
+  };
+
+  const parseUSAACSV = (lines) => {
+    const transactions = [];
+    // Skip header row
+    const dataLines = lines.slice(1).filter(line => line.trim());
+
+    for (const line of dataLines) {
+      // Parse CSV line properly handling empty fields
+      const fields = parseCSVLine(line);
+      if (fields.length < 6) continue;
+
+      // USAA format: Date,Description,Original Description,Category,Amount,Status
+      const [date, description, originalDescription, category, amount] = fields;
+
+      // Skip if invalid data
+      if (!date || !amount || !category) continue;
+
+      const parsedAmount = parseFloat(amount);
+      if (isNaN(parsedAmount) || parsedAmount === 0) continue;
+
+      // Skip credit card payments (negative amounts)
+      if (parsedAmount < 0) continue;
+
+      transactions.push({
+        date: date,
+        name: description || originalDescription || 'Unknown',
+        description: originalDescription || description || '',
+        budget_type: "",
+        amount: parsedAmount
+      });
+    }
+
+    return transactions;
+  };
+
+  const parseCitiCSV = (lines) => {
+    const transactions = [];
+    // Skip header row
+    const dataLines = lines.slice(1).filter(line => line.trim());
+
+    for (const line of dataLines) {
+      // Parse CSV line properly handling empty fields
+      const fields = parseCSVLine(line);
+      if (fields.length < 6) continue;
+
+      // Citi format: Status,Date,Description,Debit,Credit,Member Name
+      const [, dateStr, description, debit] = fields;
+
+      // Skip if invalid data
+      if (!dateStr || !description) continue;
+
+      // Convert Citi date format (MM/DD/YYYY) to YYYY-MM-DD
+      let date = dateStr;
+      if (dateStr.includes('/')) {
+        const [month, day, year] = dateStr.split('/');
+        date = `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
+      }
+
+      // Citi uses separate Debit/Credit columns
+      // Debit is money spent (positive in our system)
+      // Credit is money received (we skip these like we skip negative amounts in USAA)
+      const debitAmount = debit ? parseFloat(debit) : 0;
+
+      // Use debit amount if it's valid, otherwise skip
+      if (!isNaN(debitAmount) && debitAmount > 0) {
+        transactions.push({
+          date: date,
+          name: description || 'Unknown',
+          description: description || '',
+          budget_type: "",
+          amount: debitAmount
+        });
+      }
+      // Skip credit amounts (payments received) and zero amounts
+    }
+
+    return transactions;
+  };
+
   const handleFileUpload = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -499,36 +600,13 @@ function App() {
         const text = event.target.result;
         const lines = text.split('\n');
 
-        // Skip header row
-        const dataLines = lines.slice(1).filter(line => line.trim());
+        let transactions = [];
 
-        const transactions = [];
-
-        for (const line of dataLines) {
-          // Parse CSV line (handling quoted fields)
-          const matches = line.match(/(".*?"|[^",\s]+)(?=\s*,|\s*$)/g);
-          if (!matches || matches.length < 6) continue;
-
-          const [date, description, originalDescription, category, amount, status] = matches.map(m =>
-            m.replace(/^"|"$/g, '').trim()
-          );
-
-          // Skip if invalid data
-          if (!date || !amount || !category) continue;
-
-          const parsedAmount = parseFloat(amount);
-          if (isNaN(parsedAmount) || parsedAmount === 0) continue;
-
-          // Skip credit card payments (negative amounts)
-          if (parsedAmount < 0) continue;
-
-          transactions.push({
-            date: date,
-            name: description || originalDescription || 'Unknown',
-            description: originalDescription || description || '',
-            budget_type: "",
-            amount: parsedAmount
-          });
+        // Parse based on selected import type
+        if (importType === 'usaa') {
+          transactions = parseUSAACSV(lines);
+        } else if (importType === 'citi') {
+          transactions = parseCitiCSV(lines);
         }
 
         if (transactions.length === 0) {
@@ -1223,21 +1301,54 @@ function App() {
         <div className="tab-content">
           <h2>Import Transactions from CSV</h2>
           <div className="add-transaction-form">
+            <div className="form-group">
+              <label htmlFor="import-type">Bank/Import Type</label>
+              <select
+                id="import-type"
+                value={importType}
+                onChange={(e) => setImportType(e.target.value)}
+                className="import-type-selector"
+              >
+                <option value="usaa">USAA</option>
+                <option value="citi">Citi Bank</option>
+              </select>
+            </div>
+
             <div className="import-instructions">
               <h3>Instructions</h3>
-              <p>Upload a CSV file with the following format:</p>
-              <ul>
-                <li><strong>Date</strong> - Transaction date (YYYY-MM-DD)</li>
-                <li><strong>Description</strong> - Transaction name</li>
-                <li><strong>Original Description</strong> - Full description</li>
-                <li><strong>Category</strong> - Budget category</li>
-                <li><strong>Amount</strong> - Transaction amount</li>
-                <li><strong>Status</strong> - Transaction status (Pending/Posted)</li>
-              </ul>
+
+              {importType === 'usaa' && (
+                <>
+                  <p>Upload a USAA CSV file with the following format:</p>
+                  <ul>
+                    <li><strong>Date</strong> - Transaction date (YYYY-MM-DD)</li>
+                    <li><strong>Description</strong> - Transaction name</li>
+                    <li><strong>Original Description</strong> - Full description</li>
+                    <li><strong>Category</strong> - Budget category</li>
+                    <li><strong>Amount</strong> - Transaction amount</li>
+                    <li><strong>Status</strong> - Transaction status (Pending/Posted)</li>
+                  </ul>
+                </>
+              )}
+
+              {importType === 'citi' && (
+                <>
+                  <p>Upload a Citi Bank CSV file with the following format:</p>
+                  <ul>
+                    <li><strong>Status</strong> - Transaction status (Cleared)</li>
+                    <li><strong>Date</strong> - Transaction date (MM/DD/YYYY)</li>
+                    <li><strong>Description</strong> - Transaction description</li>
+                    <li><strong>Debit</strong> - Money spent (positive amounts)</li>
+                    <li><strong>Credit</strong> - Money received (will be skipped)</li>
+                    <li><strong>Member Name</strong> - Cardholder name</li>
+                  </ul>
+                </>
+              )}
+
               <p className="import-note">
                 ⚠️ All imported transactions will be marked as <strong>unpaid</strong>.
                 <br />
-                💡 Negative amounts (payments) and zero amounts will be skipped.
+                💡 {importType === 'usaa' ? 'Negative amounts (payments) and zero amounts will be skipped.' : 'Credit amounts (payments received) and zero amounts will be skipped.'}
               </p>
             </div>
 
