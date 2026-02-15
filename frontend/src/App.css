@@ -1066,6 +1066,12 @@ body.dark-mode .category-count {
   gap: 10px;
 }
 
+.category-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
 .btn-mark-paid {
   background: linear-gradient(135deg, #10b981 0%, #059669 100%);
   color: white;
@@ -1091,6 +1097,33 @@ body.dark-mode .category-count {
 
 .dark-mode .btn-mark-paid {
   background: linear-gradient(135deg, #059669 0%, #047857 100%);
+}
+
+.btn-delete-all {
+  background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
+  color: white;
+  border: none;
+  padding: 10px 20px;
+  border-radius: 8px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.3s ease;
+  font-size: 0.9rem;
+  box-shadow: 0 2px 8px rgba(239, 68, 68, 0.3);
+}
+
+.btn-delete-all:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(239, 68, 68, 0.4);
+  background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
+}
+
+.btn-delete-all:active {
+  transform: translateY(0);
+}
+
+.dark-mode .btn-delete-all {
+  background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%);
 }
 
 .unpaid-table {

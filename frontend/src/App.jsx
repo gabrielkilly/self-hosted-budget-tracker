@@ -485,6 +485,50 @@ function App() {
     }
   };
 
+  const handleDeleteCategory = async (categoryTransactions, categoryName) => {
+    if (!window.confirm(`⚠️ DELETE all ${categoryTransactions.length} transactions in "${categoryName}"?\n\nThis action cannot be undone!`)) {
+      return;
+    }
+
+    // Double confirmation for safety
+    if (!window.confirm(`Are you absolutely sure? This will permanently delete ${categoryTransactions.length} transactions.`)) {
+      return;
+    }
+
+    try {
+      let successCount = 0;
+      let errorCount = 0;
+
+      for (const transaction of categoryTransactions) {
+        try {
+          const response = await fetch(`${API_URL}/transactions/${transaction.id}`, {
+            method: 'DELETE'
+          });
+
+          const data = await response.json();
+          if (data.success) {
+            successCount++;
+          } else {
+            errorCount++;
+          }
+        } catch (error) {
+          errorCount++;
+        }
+      }
+
+      if (errorCount > 0) {
+        alert(`Deleted ${successCount} transactions. ${errorCount} failed.`);
+      } else {
+        alert(`Successfully deleted ${successCount} transactions from "${categoryName}".`);
+      }
+
+      fetchAllData();
+    } catch (error) {
+      console.error('Error deleting category:', error);
+      alert('Error deleting transactions. Please try again.');
+    }
+  };
+
   const parseCSVLine = (line) => {
     const result = [];
     let current = '';
@@ -1021,13 +1065,22 @@ function App() {
                           <span className="category-name">{category}</span>
                           <span className="category-count">({categoryTransactions.length} transactions)</span>
                         </h3>
-                        <button
-                          className="btn-mark-paid"
-                          onClick={() => handleMarkCategoryAsPaid(categoryTransactions, category)}
-                          title="Mark all transactions in this category as paid"
-                        >
-                          ✓ Mark as Paid
-                        </button>
+                        <div className="category-actions">
+                          <button
+                            className="btn-mark-paid"
+                            onClick={() => handleMarkCategoryAsPaid(categoryTransactions, category)}
+                            title="Mark all transactions in this category as paid"
+                          >
+                            ✓ Mark as Paid
+                          </button>
+                          <button
+                            className="btn-delete-all"
+                            onClick={() => handleDeleteCategory(categoryTransactions, category)}
+                            title="Delete all transactions in this category"
+                          >
+                            🗑️ Delete All
+                          </button>
+                        </div>
                       </div>
 
                       <table className="unpaid-table">
