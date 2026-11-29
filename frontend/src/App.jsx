@@ -49,6 +49,12 @@ function App() {
   const [importMessage, setImportMessage] = useState({ type: '', text: '' });
   const [importResults, setImportResults] = useState(null);
   const [importType, setImportType] = useState('usaa');
+  const [categories, setCategories] = useState([]);
+  const [newCategoryName, setNewCategoryName] = useState('');
+  const [categoryMessage, setCategoryMessage] = useState({ type: '', text: '' });
+  const [renamingCategory, setRenamingCategory] = useState(null); // { id, name }
+  const [deletingCategory, setDeletingCategory] = useState(null); // category object
+  const [reassignTarget, setReassignTarget] = useState('');
 
   // Fetch data on component mount
   useEffect(() => {
@@ -103,6 +109,7 @@ function App() {
         fetchStats(),
         fetchTrends(),
         fetchBudgetTypes(),
+        fetchCategories(),
         fetchAvailableMonths(),
         fetchUnpaidTransactions()
       ]);
@@ -150,6 +157,117 @@ function App() {
     const response = await fetch(`${API_URL}/budget-types`);
     const data = await response.json();
     if (data.success) setBudgetTypes(data.data);
+  };
+
+  const fetchCategories = async () => {
+    const response = await fetch(`${API_URL}/categories`);
+    const data = await response.json();
+    if (data.success) setCategories(data.data);
+  };
+
+  // Refresh everything that shows category names after a category change
+  const refreshAfterCategoryChange = async () => {
+    await Promise.all([
+      fetchCategories(),
+      fetchBudgetTypes(),
+      fetchTransactions(),
+      fetchUnpaidTransactions(),
+      selectedMonth ? fetchCategoryData(selectedMonth) : null,
+      selectedMonth ? fetchMonthlyTransactions(selectedMonth) : null
+    ]);
+  };
+
+  const handleAddCategory = async (e) => {
+    e.preventDefault();
+    const name = newCategoryName.trim();
+    if (!name) {
+      setCategoryMessage({ type: 'error', text: 'Please enter a category name' });
+      return;
+    }
+    try {
+      const response = await fetch(`${API_URL}/categories`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name })
+      });
+      const data = await response.json();
+      if (data.success) {
+        setNewCategoryName('');
+        setCategoryMessage({ type: 'success', text: `Category "${data.data.name}" added.` });
+        await refreshAfterCategoryChange();
+      } else {
+        setCategoryMessage({ type: 'error', text: data.error || 'Failed to add category' });
+      }
+    } catch (error) {
+      console.error('Error adding category:', error);
+      setCategoryMessage({ type: 'error', text: 'Error adding category. Please try again.' });
+    }
+  };
+
+  const handleRenameCategory = async (e) => {
+    e.preventDefault();
+    if (!renamingCategory) return;
+    const name = renamingCategory.name.trim();
+    if (!name) {
+      setCategoryMessage({ type: 'error', text: 'Category name cannot be empty' });
+      return;
+    }
+    try {
+      const response = await fetch(`${API_URL}/categories/${renamingCategory.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name })
+      });
+      const data = await response.json();
+      if (data.success) {
+        setRenamingCategory(null);
+        const n = data.transactionsUpdated || 0;
+        setCategoryMessage({
+          type: 'success',
+          text: `Category renamed to "${data.data.name}"${n ? ` (${n} transaction${n === 1 ? '' : 's'} updated)` : ''}.`
+        });
+        await refreshAfterCategoryChange();
+      } else {
+        setCategoryMessage({ type: 'error', text: data.error || 'Failed to rename category' });
+      }
+    } catch (error) {
+      console.error('Error renaming category:', error);
+      setCategoryMessage({ type: 'error', text: 'Error renaming category. Please try again.' });
+    }
+  };
+
+  const openDeleteCategory = (category) => {
+    setDeletingCategory(category);
+    setReassignTarget('');
+  };
+
+  const handleConfirmDeleteCategory = async () => {
+    if (!deletingCategory) return;
+    const needsReassign = deletingCategory.transaction_count > 0;
+    if (needsReassign && !reassignTarget) return;
+    try {
+      const query = needsReassign ? `?reassign_to=${encodeURIComponent(reassignTarget)}` : '';
+      const response = await fetch(`${API_URL}/categories/${deletingCategory.id}${query}`, {
+        method: 'DELETE'
+      });
+      const data = await response.json();
+      if (data.success) {
+        const n = data.transactionsReassigned || 0;
+        setCategoryMessage({
+          type: 'success',
+          text: `Category "${deletingCategory.name}" deleted${n ? ` (${n} transaction${n === 1 ? '' : 's'} moved to "${reassignTarget}")` : ''}.`
+        });
+        setDeletingCategory(null);
+        await refreshAfterCategoryChange();
+      } else {
+        setCategoryMessage({ type: 'error', text: data.error || 'Failed to delete category' });
+        setDeletingCategory(null);
+      }
+    } catch (error) {
+      console.error('Error deleting category:', error);
+      setCategoryMessage({ type: 'error', text: 'Error deleting category. Please try again.' });
+      setDeletingCategory(null);
+    }
   };
 
   const fetchUnpaidTransactions = async () => {
@@ -743,6 +861,12 @@ function App() {
             onClick={() => setActiveTab('import')}
           >
             📂 Import CSV
+          </button>
+          <button
+            className={activeTab === 'categories' ? 'active' : ''}
+            onClick={() => setActiveTab('categories')}
+          >
+            🏷️ Categories
           </button>
         </nav>
 
@@ -1469,6 +1593,139 @@ function App() {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Manage Categories Tab */}
+      {activeTab === 'categories' && (
+        <div className="tab-content">
+          <h2>Manage Categories</h2>
+
+          {categoryMessage.text && (
+            <div className={`form-message ${categoryMessage.type}`}>
+              {categoryMessage.text}
+            </div>
+          )}
+
+          <form className="category-add-form" onSubmit={handleAddCategory}>
+            <input
+              type="text"
+              value={newCategoryName}
+              onChange={(e) => setNewCategoryName(e.target.value)}
+              placeholder="New category name"
+              maxLength={100}
+              aria-label="New category name"
+            />
+            <button type="submit" className="btn-primary">Add Category</button>
+          </form>
+
+          {categories.length === 0 ? (
+            <p className="no-data">No categories yet. Add one above.</p>
+          ) : (
+            <table className="categories-table">
+              <thead>
+                <tr>
+                  <th>Category</th>
+                  <th>Transactions</th>
+                  <th>Total</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {categories.map((category) => (
+                  <tr key={category.id}>
+                    <td>
+                      {renamingCategory && renamingCategory.id === category.id ? (
+                        <form className="category-rename-form" onSubmit={handleRenameCategory}>
+                          <input
+                            type="text"
+                            value={renamingCategory.name}
+                            onChange={(e) => setRenamingCategory({ ...renamingCategory, name: e.target.value })}
+                            onKeyDown={(e) => { if (e.key === 'Escape') setRenamingCategory(null); }}
+                            maxLength={100}
+                            autoFocus
+                            aria-label={`New name for ${category.name}`}
+                          />
+                          <button type="submit" className="btn-primary">Save</button>
+                          <button type="button" className="btn-secondary" onClick={() => setRenamingCategory(null)}>
+                            Cancel
+                          </button>
+                        </form>
+                      ) : (
+                        <span className="badge">{category.name}</span>
+                      )}
+                    </td>
+                    <td>{category.transaction_count}</td>
+                    <td className="amount">{formatCurrency(category.total_amount)}</td>
+                    <td className="actions-cell">
+                      <button
+                        className="btn-icon btn-edit"
+                        onClick={() => setRenamingCategory({ id: category.id, name: category.name })}
+                        title="Rename category"
+                      >
+                        ✏️
+                      </button>
+                      <button
+                        className="btn-icon btn-delete"
+                        onClick={() => openDeleteCategory(category)}
+                        title="Delete category"
+                      >
+                        🗑️
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <p className="form-hint">
+            Renaming a category updates every transaction that uses it.
+          </p>
+        </div>
+      )}
+
+      {/* Delete Category Modal */}
+      {deletingCategory && (
+        <div className="modal-overlay" onClick={() => setDeletingCategory(null)}>
+          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+            <h2>Delete Category</h2>
+            {deletingCategory.transaction_count > 0 ? (
+              <>
+                <p>
+                  <strong>{deletingCategory.name}</strong> is used by {deletingCategory.transaction_count} transaction
+                  {deletingCategory.transaction_count === 1 ? '' : 's'}. Choose a category to move them to:
+                </p>
+                <div className="form-group">
+                  <select
+                    value={reassignTarget}
+                    onChange={(e) => setReassignTarget(e.target.value)}
+                    aria-label="Move transactions to"
+                  >
+                    <option value="">Select a category</option>
+                    {categories
+                      .filter(c => c.id !== deletingCategory.id)
+                      .map(c => (
+                        <option key={c.id} value={c.name}>{c.name}</option>
+                      ))}
+                  </select>
+                </div>
+              </>
+            ) : (
+              <p>Delete the category <strong>{deletingCategory.name}</strong>? No transactions use it.</p>
+            )}
+            <div className="modal-actions">
+              <button
+                className="btn-danger"
+                onClick={handleConfirmDeleteCategory}
+                disabled={deletingCategory.transaction_count > 0 && !reassignTarget}
+              >
+                {deletingCategory.transaction_count > 0 ? 'Move & Delete' : 'Yes, Delete'}
+              </button>
+              <button className="btn-secondary" onClick={() => setDeletingCategory(null)}>
+                Cancel
+              </button>
+            </div>
           </div>
         </div>
       )}

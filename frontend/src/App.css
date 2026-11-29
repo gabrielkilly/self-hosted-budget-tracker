@@ -1565,3 +1565,55 @@ body.dark-mode .transaction-details strong {
   background: rgba(59, 130, 246, 0.2);
   color: #93c5fd;
 }
+
+/* Manage Categories */
+.category-add-form,
+.category-rename-form {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.category-add-form {
+  margin-bottom: 25px;
+}
+
+.category-add-form input,
+.category-rename-form input {
+  flex: 1;
+  min-width: 180px;
+  padding: 10px 12px;
+  border: 2px solid #e5e7eb;
+  border-radius: 8px;
+  font-size: 1rem;
+  background: white;
+  color: #1f2937;
+}
+
+.category-add-form input:focus,
+.category-rename-form input:focus {
+  outline: none;
+  border-color: #667eea;
+}
+
+.category-rename-form button {
+  padding: 8px 14px;
+}
+
+body.dark-mode .category-add-form input,
+body.dark-mode .category-rename-form input {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.2);
+  color: #f3f4f6;
+}
+
+.categories-table {
+  width: 100%;
+  margin-bottom: 15px;
+}
+
+.btn-danger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

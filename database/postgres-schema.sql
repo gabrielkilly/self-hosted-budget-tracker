@@ -12,6 +12,13 @@ CREATE TABLE IF NOT EXISTS transactions (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Create categories table (budget_type on transactions references categories.name)
+CREATE TABLE IF NOT EXISTS categories (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(100) NOT NULL UNIQUE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Create indexes for better query performance
 CREATE INDEX idx_transactions_date ON transactions(date);
 CREATE INDEX idx_transactions_budget_type ON transactions(budget_type);
@@ -50,3 +57,4 @@ COMMENT ON COLUMN transactions.description IS 'Transaction description';
 COMMENT ON COLUMN transactions.budget_type IS 'Budget category (e.g., Personal eat out, Personal subscriptions)';
 COMMENT ON COLUMN transactions.amount IS 'Transaction amount in dollars';
 COMMENT ON COLUMN transactions."payedOff" IS 'Whether the transaction has been paid off (true/false)';
+COMMENT ON TABLE categories IS 'User-managed list of budget categories';

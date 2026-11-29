@@ -77,6 +77,88 @@ const queryDB = (sql, params = []) => {
   });
 };
 
+// Placeholder for the Nth (1-based) query parameter
+const ph = (n) => (USE_SQLITE ? '?' : `$${n}`);
+
+// Run a write statement and return the number of affected rows
+const execDB = (sql, params = [], client = null) => {
+  return new Promise((resolve, reject) => {
+    if (USE_SQLITE) {
+      db.run(sql, params, function (err) {
+        if (err) reject(err);
+        else resolve(this.changes);
+      });
+    } else {
+      (client || db).query(sql, params)
+        .then(result => resolve(result.rowCount))
+        .catch(err => reject(err));
+    }
+  });
+};
+
+// Run several statements atomically. `fn` receives an exec(sql, params) function.
+const withTransaction = async (fn) => {
+  if (USE_SQLITE) {
+    await execDB('BEGIN TRANSACTION');
+    try {
+      const result = await fn((sql, params) => execDB(sql, params));
+      await execDB('COMMIT');
+      return result;
+    } catch (err) {
+      await execDB('ROLLBACK').catch(() => {});
+      throw err;
+    }
+  }
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await fn((sql, params) => execDB(sql, params, client));
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+};
+
+// Register a category name if it doesn't exist yet (no-op for empty names)
+const ensureCategory = async (name, exec = execDB) => {
+  if (!name || !String(name).trim()) return;
+  const sql = USE_SQLITE
+    ? 'INSERT OR IGNORE INTO categories (name) VALUES (?)'
+    : 'INSERT INTO categories (name) VALUES ($1) ON CONFLICT (name) DO NOTHING';
+  await exec(sql, [name]);
+};
+
+// Create the categories table if needed and seed it from existing transactions
+const initCategories = async () => {
+  const createSql = USE_SQLITE
+    ? `CREATE TABLE IF NOT EXISTS categories (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         name TEXT NOT NULL UNIQUE,
+         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+       )`
+    : `CREATE TABLE IF NOT EXISTS categories (
+         id SERIAL PRIMARY KEY,
+         name VARCHAR(100) NOT NULL UNIQUE,
+         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+       )`;
+  await execDB(createSql);
+
+  const seedSql = USE_SQLITE
+    ? `INSERT OR IGNORE INTO categories (name)
+       SELECT DISTINCT budget_type FROM transactions
+       WHERE budget_type IS NOT NULL AND TRIM(budget_type) <> ''`
+    : `INSERT INTO categories (name)
+       SELECT DISTINCT budget_type FROM transactions
+       WHERE budget_type IS NOT NULL AND TRIM(budget_type) <> ''
+       ON CONFLICT (name) DO NOTHING`;
+  await execDB(seedSql);
+  console.log('✓ Categories table ready');
+};
+
 // ============ API ROUTES ============
 
 // Get all transactions with optional filters
@@ -160,6 +242,8 @@ app.post('/api/transactions', async (req, res) => {
     // Default payedOff to true if not provided
     const payedOffValue = payedOff !== undefined ? payedOff : true;
 
+    await ensureCategory(budget_type);
+
     // Insert transaction
     const sql = USE_SQLITE
       ? 'INSERT INTO transactions (date, name, description, budget_type, amount, payedOff) VALUES (?, ?, ?, ?, ?, ?)'
@@ -225,6 +309,8 @@ app.put('/api/transactions/:id', async (req, res) => {
 
     // Default payedOff to true if not provided
     const payedOffValue = payedOff !== undefined ? payedOff : true;
+
+    await ensureCategory(budget_type);
 
     // Update transaction
     const sql = USE_SQLITE
@@ -484,11 +570,171 @@ app.get('/api/available-months', async (req, res) => {
 // Get unique budget types
 app.get('/api/budget-types', async (req, res) => {
   try {
-    const sql = 'SELECT DISTINCT budget_type FROM transactions ORDER BY budget_type';
+    const sql = 'SELECT name FROM categories ORDER BY name';
     const types = await queryDB(sql);
-    res.json({ success: true, data: types.map(t => t.budget_type) });
+    res.json({ success: true, data: types.map(t => t.name) });
   } catch (error) {
     console.error('Error fetching budget types:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// ============ CATEGORY MANAGEMENT ============
+
+const getCategoryById = async (id) => {
+  const rows = await queryDB(`SELECT * FROM categories WHERE id = ${ph(1)}`, [id]);
+  return rows[0];
+};
+
+const getCategoryByName = async (name) => {
+  const rows = await queryDB(`SELECT * FROM categories WHERE name = ${ph(1)}`, [name]);
+  return rows[0];
+};
+
+// List categories with how many transactions use each one
+app.get('/api/categories', async (req, res) => {
+  try {
+    const sql = `
+      SELECT c.id, c.name, c.created_at,
+             COUNT(t.id) as transaction_count,
+             COALESCE(SUM(t.amount), 0) as total_amount
+      FROM categories c
+      LEFT JOIN transactions t ON t.budget_type = c.name
+      GROUP BY c.id, c.name, c.created_at
+      ORDER BY c.name
+    `;
+    const rows = await queryDB(sql);
+    res.json({
+      success: true,
+      data: rows.map(r => ({ ...r, transaction_count: parseInt(r.transaction_count) }))
+    });
+  } catch (error) {
+    console.error('Error fetching categories:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Create a category
+app.post('/api/categories', async (req, res) => {
+  try {
+    const name = (req.body.name || '').trim();
+    if (!name) {
+      return res.status(400).json({ success: false, error: 'Category name is required' });
+    }
+    if (name.length > 100) {
+      return res.status(400).json({ success: false, error: 'Category name must be 100 characters or fewer' });
+    }
+    if (await getCategoryByName(name)) {
+      return res.status(409).json({ success: false, error: `Category "${name}" already exists` });
+    }
+
+    await execDB(`INSERT INTO categories (name) VALUES (${ph(1)})`, [name]);
+    const category = await getCategoryByName(name);
+    res.status(201).json({ success: true, data: category, message: 'Category created successfully' });
+  } catch (error) {
+    console.error('Error creating category:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Rename a category (also updates every transaction that uses it)
+app.put('/api/categories/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const name = (req.body.name || '').trim();
+    if (!name) {
+      return res.status(400).json({ success: false, error: 'Category name is required' });
+    }
+    if (name.length > 100) {
+      return res.status(400).json({ success: false, error: 'Category name must be 100 characters or fewer' });
+    }
+
+    const existing = await getCategoryById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Category not found' });
+    }
+    if (existing.name === name) {
+      return res.json({ success: true, data: existing, transactionsUpdated: 0 });
+    }
+    const clash = await getCategoryByName(name);
+    if (clash && String(clash.id) !== String(id)) {
+      return res.status(409).json({ success: false, error: `Category "${name}" already exists` });
+    }
+
+    const transactionsUpdated = await withTransaction(async (exec) => {
+      await exec(`UPDATE categories SET name = ${ph(1)} WHERE id = ${ph(2)}`, [name, id]);
+      return exec(
+        `UPDATE transactions SET budget_type = ${ph(1)} WHERE budget_type = ${ph(2)}`,
+        [name, existing.name]
+      );
+    });
+
+    res.json({
+      success: true,
+      data: await getCategoryById(id),
+      transactionsUpdated,
+      message: 'Category renamed successfully'
+    });
+  } catch (error) {
+    console.error('Error renaming category:', error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Delete a category. If transactions still use it, `reassign_to` (another
+// category's name) is required and those transactions are moved there first.
+app.delete('/api/categories/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const reassignTo = (req.query.reassign_to || '').trim();
+
+    const existing = await getCategoryById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Category not found' });
+    }
+
+    const countRows = await queryDB(
+      `SELECT COUNT(*) as count FROM transactions WHERE budget_type = ${ph(1)}`,
+      [existing.name]
+    );
+    const inUse = parseInt(countRows[0].count);
+
+    if (inUse > 0) {
+      if (!reassignTo) {
+        return res.status(409).json({
+          success: false,
+          error: `"${existing.name}" is used by ${inUse} transaction(s). Choose a category to move them to.`,
+          transaction_count: inUse
+        });
+      }
+      if (reassignTo === existing.name) {
+        return res.status(400).json({ success: false, error: 'Cannot reassign transactions to the category being deleted' });
+      }
+      if (!(await getCategoryByName(reassignTo))) {
+        return res.status(400).json({ success: false, error: `Category "${reassignTo}" does not exist` });
+      }
+    }
+
+    const transactionsReassigned = await withTransaction(async (exec) => {
+      let moved = 0;
+      if (inUse > 0) {
+        moved = await exec(
+          `UPDATE transactions SET budget_type = ${ph(1)} WHERE budget_type = ${ph(2)}`,
+          [reassignTo, existing.name]
+        );
+      }
+      await exec(`DELETE FROM categories WHERE id = ${ph(1)}`, [id]);
+      return moved;
+    });
+
+    res.json({
+      success: true,
+      data: { id: parseInt(id) },
+      transactionsReassigned,
+      message: 'Category deleted successfully'
+    });
+  } catch (error) {
+    console.error('Error deleting category:', error);
     res.status(500).json({ success: false, error: error.message });
   }
 });
@@ -528,6 +774,8 @@ app.post('/api/transactions/import', async (req, res) => {
         if (parsedAmount < 0) {
           continue;
         }
+
+        await ensureCategory(tx.budget_type);
 
         // Insert transaction (marked as unpaid)
         const sql = USE_SQLITE
@@ -581,8 +829,10 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// Start server
-app.listen(PORT, HOST, () => {
+// Start server (after making sure the categories table exists)
+initCategories()
+  .catch(err => console.error('Error initializing categories table:', err))
+  .finally(() => app.listen(PORT, HOST, () => {
   console.log(`\n🚀 Server running on ${HOST}:${PORT}`);
   console.log(`📊 Database: ${USE_SQLITE ? 'SQLite' : 'PostgreSQL'}`);
   console.log(`\nAPI Endpoints:`);
@@ -593,8 +843,9 @@ app.listen(PORT, HOST, () => {
   console.log(`  GET  http://${HOST}:${PORT}/api/summary/monthly`);
   console.log(`  GET  http://${HOST}:${PORT}/api/analytics/trends`);
   console.log(`  GET  http://${HOST}:${PORT}/api/stats/overview`);
-  console.log(`  GET  http://${HOST}:${PORT}/api/budget-types\n`);
-});
+  console.log(`  GET  http://${HOST}:${PORT}/api/budget-types`);
+  console.log(`  GET/POST/PUT/DELETE http://${HOST}:${PORT}/api/categories\n`);
+}));
 
 // Graceful shutdown
 process.on('SIGINT', () => {

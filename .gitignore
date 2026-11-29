@@ -38,3 +38,6 @@ yarn-error.log*
 .cache/
 
 *_import.csv
+# Bank exports (never commit real transactions)
+*.csv
+*.CSV
