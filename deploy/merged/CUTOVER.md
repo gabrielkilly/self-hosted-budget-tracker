@@ -49,7 +49,10 @@ From `backend/` in this repo (needs `npm install` once). Old DB passwords are in
 each old stack's compose file; the merged one is in `/docker/budget-tracker/.env`.
 
 ```bash
-export PERSONAL_DATABASE_URL=postgresql://gkilly:<pw>@127.0.0.1:5432/budget_tracker_personal
+# The personal DB isn't published to the host (127.0.0.1:5432 is a different Postgres);
+# reach it on its container IP instead:
+PIP=$(docker inspect budget-tracker-postgres --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}')
+export PERSONAL_DATABASE_URL=postgresql://gkilly:<pw>@$PIP:5432/budget_tracker_personal
 export SHARED_DATABASE_URL=postgresql://gkilly:<pw>@127.0.0.1:5433/budget_tracker
 export TARGET_DATABASE_URL=postgresql://gkilly:<pw>@127.0.0.1:5434/budget_tracker_merged
 node scripts/merge-databases.js --dry-run
