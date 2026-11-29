@@ -1,5 +1,5 @@
 // App.jsx - React Frontend for Budget Tracker
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import './App.css';
 import { PieChart, Pie, Cell, ResponsiveContainer, Legend, Tooltip } from 'recharts';
 
@@ -7,23 +7,47 @@ const API_URL = process.env.REACT_APP_API_URL || 'http://192.168.4.88:3001/api';
 
 const COLORS = ['#1E40AF', '#059669', '#D97706', '#DC2626', '#7C3AED', '#0891B2', '#BE185D', '#EA580C', '#15803D', '#6366F1'];
 
+// Which side of the books the app is showing. 'all' shows both.
+const VIEW_SIDES = ['all', 'personal', 'shared'];
+const SIDES = ['personal', 'shared'];
+const SIDE_LABELS = { all: 'All', personal: 'Personal', shared: 'Shared' };
+
+// Side each import type defaults to (can be changed per file on the Import page)
+const IMPORT_DEFAULT_SIDE = { usaa: 'personal', citi: 'shared' };
+
+const emptyForm = () => ({
+  date: new Date().toISOString().split('T')[0],
+  name: '',
+  description: '',
+  category_id: '',
+  amount: '',
+  payedOff: false
+});
+
+const defaultFilters = { category_id: '', start_date: '', end_date: '', limit: 50, payedOff: 'all' };
+
+const readStoredSide = () => {
+  try {
+    const fromUrl = new URLSearchParams(window.location.search).get('side');
+    if (VIEW_SIDES.includes(fromUrl)) return fromUrl;
+    const saved = localStorage.getItem('side');
+    return VIEW_SIDES.includes(saved) ? saved : 'all';
+  } catch {
+    return 'all';
+  }
+};
+
 function App() {
   const [transactions, setTransactions] = useState([]);
-  const [stats, setStats] = useState(null);
+  const [, setStats] = useState(null);
   const [trends, setTrends] = useState([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState(() => {
     const saved = localStorage.getItem('activeTab');
     return saved || 'chart';
   });
-  const [filters, setFilters] = useState({
-    budget_type: '',
-    start_date: '',
-    end_date: '',
-    limit: 50,
-    payedOff: 'all'
-  });
-  const [budgetTypes, setBudgetTypes] = useState([]);
+  const [side, setSide] = useState(readStoredSide);
+  const [filters, setFilters] = useState(defaultFilters);
   const [categoryData, setCategoryData] = useState([]);
   const [availableMonths, setAvailableMonths] = useState([]);
   const [selectedMonth, setSelectedMonth] = useState('');
@@ -33,33 +57,79 @@ function App() {
     const saved = localStorage.getItem('darkMode');
     return saved ? JSON.parse(saved) : false;
   });
-  const [formData, setFormData] = useState({
-    date: new Date().toISOString().split('T')[0],
-    name: '',
-    description: '',
-    budget_type: '',
-    amount: '',
-    payedOff: false
-  });
+  const [formData, setFormData] = useState(emptyForm);
   const [formMessage, setFormMessage] = useState({ type: '', text: '' });
   const [unpaidTransactions, setUnpaidTransactions] = useState([]);
   const [editingTransaction, setEditingTransaction] = useState(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(null);
-  const [importFile, setImportFile] = useState(null);
+  const [, setImportFile] = useState(null);
   const [importMessage, setImportMessage] = useState({ type: '', text: '' });
   const [importResults, setImportResults] = useState(null);
   const [importType, setImportType] = useState('usaa');
+  const [importSide, setImportSide] = useState(IMPORT_DEFAULT_SIDE.usaa);
   const [categories, setCategories] = useState([]);
   const [newCategoryName, setNewCategoryName] = useState('');
+  const [newCategorySide, setNewCategorySide] = useState('personal');
   const [categoryMessage, setCategoryMessage] = useState({ type: '', text: '' });
   const [renamingCategory, setRenamingCategory] = useState(null); // { id, name }
   const [deletingCategory, setDeletingCategory] = useState(null); // category object
-  const [reassignTarget, setReassignTarget] = useState('');
+  const [reassignTarget, setReassignTarget] = useState(''); // category id (string)
+  const hasLoaded = useRef(false);
 
-  // Fetch data on component mount
+  // ---- Side helpers ----
+
+  // ?side=... for API calls ('' when showing both sides)
+  const sideQuery = (prefix = '&') => (side === 'all' ? '' : `${prefix}side=${side}`);
+
+  // Categories visible under the current side switcher
+  const visibleCategories = useMemo(
+    () => (side === 'all' ? categories : categories.filter(c => c.side === side)),
+    [categories, side]
+  );
+
+  const categoriesById = useMemo(() => new Map(categories.map(c => [c.id, c])), [categories]);
+
+  // Names used on both sides; in "All" those get labelled with their side
+  const duplicateNames = useMemo(() => {
+    const seen = {};
+    categories.forEach(c => {
+      seen[c.name] = seen[c.name] || new Set();
+      seen[c.name].add(c.side);
+    });
+    return new Set(Object.keys(seen).filter(n => seen[n].size > 1));
+  }, [categories]);
+
+  const categoryLabel = (name, catSide) => {
+    if (!name) return 'Uncategorized';
+    return side === 'all' && duplicateNames.has(name) ? `${name} · ${SIDE_LABELS[catSide] || catSide}` : name;
+  };
+
+  // <option>s for a category <select>, grouped by side when more than one side is present
+  const renderCategoryOptions = (cats) => {
+    const option = (c) => <option key={c.id} value={c.id}>{c.name}</option>;
+    const present = SIDES.filter(s => cats.some(c => c.side === s));
+    if (present.length <= 1) return cats.map(option);
+    return present.map(s => (
+      <optgroup key={s} label={SIDE_LABELS[s]}>
+        {cats.filter(c => c.side === s).map(option)}
+      </optgroup>
+    ));
+  };
+
+  // Load everything whenever the side switcher changes (and on first mount)
   useEffect(() => {
-    fetchAllData();
-  }, []);
+    try {
+      localStorage.setItem('side', side);
+    } catch {
+      // Storage unavailable; the switcher still works for this visit
+    }
+    if (side !== 'all') setNewCategorySide(side);
+    // Drop selections that belong to the other side
+    setFilters(f => ({ ...f, category_id: '' }));
+    setFormData(f => ({ ...f, category_id: '' }));
+    fetchAllData({ category_id: '' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [side]);
 
   // Apply dark mode class to body
   useEffect(() => {
@@ -101,14 +171,14 @@ function App() {
     setDarkMode(!darkMode);
   };
 
-  const fetchAllData = async () => {
+  const fetchAllData = async (filterOverrides = {}) => {
     try {
-      setLoading(true);
+      // Only show the full-screen spinner on the very first load
+      if (!hasLoaded.current) setLoading(true);
       await Promise.all([
-        fetchTransactions(),
+        fetchTransactions(filterOverrides),
         fetchStats(),
         fetchTrends(),
-        fetchBudgetTypes(),
         fetchCategories(),
         fetchAvailableMonths(),
         fetchUnpaidTransactions()
@@ -116,66 +186,63 @@ function App() {
     } catch (error) {
       console.error('Error fetching data:', error);
     } finally {
+      hasLoaded.current = true;
       setLoading(false);
     }
   };
 
-  const fetchTransactions = async () => {
+  const fetchTransactions = async (filterOverrides = {}) => {
+    const f = { ...filters, ...filterOverrides };
     const params = new URLSearchParams();
-    if (filters.budget_type) params.append('budget_type', filters.budget_type);
-    if (filters.start_date) params.append('start_date', filters.start_date);
-    if (filters.end_date) params.append('end_date', filters.end_date);
-    params.append('limit', filters.limit);
+    if (side !== 'all') params.append('side', side);
+    if (f.category_id) params.append('category_id', f.category_id);
+    if (f.start_date) params.append('start_date', f.start_date);
+    if (f.end_date) params.append('end_date', f.end_date);
+    if (f.payedOff === 'paid') params.append('payedOff', 'true');
+    if (f.payedOff === 'unpaid') params.append('payedOff', 'false');
+    params.append('limit', f.limit);
 
     const response = await fetch(`${API_URL}/transactions?${params}`);
     const data = await response.json();
-    if (data.success) {
-      let filteredData = data.data;
-      // Client-side filter for payedOff status
-      if (filters.payedOff === 'paid') {
-        filteredData = filteredData.filter(t => t.payedOff === true || t.payedOff === 1);
-      } else if (filters.payedOff === 'unpaid') {
-        filteredData = filteredData.filter(t => t.payedOff === false || t.payedOff === 0);
-      }
-      setTransactions(filteredData);
-    }
+    if (data.success) setTransactions(data.data);
   };
 
   const fetchStats = async () => {
-    const response = await fetch(`${API_URL}/stats/overview`);
+    const response = await fetch(`${API_URL}/stats/overview${sideQuery('?')}`);
     const data = await response.json();
     if (data.success) setStats(data.data);
   };
 
   const fetchTrends = async () => {
-    const response = await fetch(`${API_URL}/analytics/trends`);
+    const response = await fetch(`${API_URL}/analytics/trends${sideQuery('?')}`);
     const data = await response.json();
     if (data.success) setTrends(data.data);
   };
 
-  const fetchBudgetTypes = async () => {
-    const response = await fetch(`${API_URL}/budget-types`);
-    const data = await response.json();
-    if (data.success) setBudgetTypes(data.data);
-  };
-
+  // Always loads both sides: dropdowns, labels and the edit form need them all
   const fetchCategories = async () => {
     const response = await fetch(`${API_URL}/categories`);
     const data = await response.json();
     if (data.success) setCategories(data.data);
   };
 
-  // Refresh everything that shows category names after a category change
+  // Refresh everything that shows category names or sides after a category change
   const refreshAfterCategoryChange = async () => {
     await Promise.all([
       fetchCategories(),
-      fetchBudgetTypes(),
       fetchTransactions(),
       fetchUnpaidTransactions(),
+      fetchTrends(),
+      fetchAvailableMonths(),
       selectedMonth ? fetchCategoryData(selectedMonth) : null,
       selectedMonth ? fetchMonthlyTransactions(selectedMonth) : null
     ]);
   };
+
+  const formatMoney = (amount) =>
+    new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(amount || 0);
+
+  const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
   const handleAddCategory = async (e) => {
     e.preventDefault();
@@ -188,12 +255,15 @@ function App() {
       const response = await fetch(`${API_URL}/categories`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name })
+        body: JSON.stringify({ name, side: newCategorySide })
       });
       const data = await response.json();
       if (data.success) {
         setNewCategoryName('');
-        setCategoryMessage({ type: 'success', text: `Category "${data.data.name}" added.` });
+        setCategoryMessage({
+          type: 'success',
+          text: `${SIDE_LABELS[data.data.side]} category "${data.data.name}" added.`
+        });
         await refreshAfterCategoryChange();
       } else {
         setCategoryMessage({ type: 'error', text: data.error || 'Failed to add category' });
@@ -221,11 +291,7 @@ function App() {
       const data = await response.json();
       if (data.success) {
         setRenamingCategory(null);
-        const n = data.transactionsUpdated || 0;
-        setCategoryMessage({
-          type: 'success',
-          text: `Category renamed to "${data.data.name}"${n ? ` (${n} transaction${n === 1 ? '' : 's'} updated)` : ''}.`
-        });
+        setCategoryMessage({ type: 'success', text: `Category renamed to "${data.data.name}".` });
         await refreshAfterCategoryChange();
       } else {
         setCategoryMessage({ type: 'error', text: data.error || 'Failed to rename category' });
@@ -236,10 +302,45 @@ function App() {
     }
   };
 
+  // Move a whole category (and all its transactions) to the other side
+  const handleMoveCategorySide = async (category) => {
+    const to = category.side === 'personal' ? 'shared' : 'personal';
+    const n = category.transaction_count;
+    const detail = n > 0
+      ? `This moves ${plural(n, 'transaction')} (${formatMoney(category.total_amount)}) from ${SIDE_LABELS[category.side]} to ${SIDE_LABELS[to]}.`
+      : 'No transactions use it.';
+    if (!window.confirm(`Move "${category.name}" to ${SIDE_LABELS[to]}?\n\n${detail}`)) return;
+
+    try {
+      const response = await fetch(`${API_URL}/categories/${category.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ side: to })
+      });
+      const data = await response.json();
+      if (data.success) {
+        setCategoryMessage({
+          type: 'success',
+          text: `"${category.name}" moved to ${SIDE_LABELS[to]}${data.transactionsMoved ? ` with ${plural(data.transactionsMoved, 'transaction')} (${formatMoney(data.amountMoved)})` : ''}.`
+        });
+        await refreshAfterCategoryChange();
+      } else {
+        setCategoryMessage({ type: 'error', text: data.error || 'Failed to move category' });
+      }
+    } catch (error) {
+      console.error('Error moving category:', error);
+      setCategoryMessage({ type: 'error', text: 'Error moving category. Please try again.' });
+    }
+  };
+
   const openDeleteCategory = (category) => {
     setDeletingCategory(category);
-    setReassignTarget('');
+    // Default to the same side's Uncategorized
+    const fallback = categories.find(c => c.is_system && c.side === category.side);
+    setReassignTarget(fallback ? String(fallback.id) : '');
   };
+
+  const reassignCategory = reassignTarget ? categoriesById.get(parseInt(reassignTarget)) : null;
 
   const handleConfirmDeleteCategory = async () => {
     if (!deletingCategory) return;
@@ -253,9 +354,10 @@ function App() {
       const data = await response.json();
       if (data.success) {
         const n = data.transactionsReassigned || 0;
+        const target = data.reassignedTo;
         setCategoryMessage({
           type: 'success',
-          text: `Category "${deletingCategory.name}" deleted${n ? ` (${n} transaction${n === 1 ? '' : 's'} moved to "${reassignTarget}")` : ''}.`
+          text: `Category "${deletingCategory.name}" deleted${n && target ? ` (${plural(n, 'transaction')} moved to ${SIDE_LABELS[target.side]} › "${target.name}")` : ''}.`
         });
         setDeletingCategory(null);
         await refreshAfterCategoryChange();
@@ -271,38 +373,42 @@ function App() {
   };
 
   const fetchUnpaidTransactions = async () => {
-    const response = await fetch(`${API_URL}/transactions?limit=1000`);
+    const response = await fetch(`${API_URL}/transactions?payedOff=false&limit=10000${sideQuery()}`);
     const data = await response.json();
-    if (data.success) {
-      // Filter for unpaid transactions only (payedOff = false or 0)
-      const unpaid = data.data.filter(t => t.payedOff === false || t.payedOff === 0);
-      setUnpaidTransactions(unpaid);
-    }
+    if (data.success) setUnpaidTransactions(data.data);
   };
 
   const fetchAvailableMonths = async () => {
-    const response = await fetch(`${API_URL}/available-months`);
+    const response = await fetch(`${API_URL}/available-months${sideQuery('?')}`);
     const data = await response.json();
     if (data.success) {
       setAvailableMonths(data.data);
-      if (data.data.length > 0) {
-        setSelectedMonth(data.data[0]); // Set the most recent month as default
-      }
+      // Keep the selected month if this side has it, otherwise use the most recent one
+      setSelectedMonth(prev => (data.data.includes(prev) ? prev : (data.data[0] || '')));
     }
   };
 
   const fetchCategoryData = async (month) => {
     if (!month) return;
-    const response = await fetch(`${API_URL}/analytics/category-breakdown?month=${month}`);
+    const response = await fetch(`${API_URL}/analytics/category-breakdown?month=${month}${sideQuery()}`);
     const data = await response.json();
     if (data.success) {
       setCategoryData(data.data.map(item => ({
-        name: item.budget_type,
+        id: item.category_id,
+        rawName: item.budget_type,
+        side: item.side,
         value: parseFloat(item.total_amount),
         count: item.transaction_count
       })));
     }
   };
+
+  // Chart rows with display names (labelled by side in "All" when names repeat)
+  const chartData = useMemo(
+    () => categoryData.map(d => ({ ...d, name: categoryLabel(d.rawName, d.side) })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [categoryData, duplicateNames, side]
+  );
 
   const fetchMonthlyTransactions = async (month) => {
     if (!month) return;
@@ -317,22 +423,24 @@ function App() {
     const lastDay = new Date(parseInt(year), parseInt(monthNum), 0).getDate();
     const endDate = `${month}-${String(lastDay).padStart(2, '0')}`;
 
-    console.log('Fetching transactions for:', { month, startDate, endDate });
-    const response = await fetch(`${API_URL}/transactions?start_date=${startDate}&end_date=${endDate}&limit=1000`);
+    const response = await fetch(`${API_URL}/transactions?start_date=${startDate}&end_date=${endDate}&limit=10000${sideQuery()}`);
     const data = await response.json();
-    console.log('Received transactions:', data.data?.length, 'transactions');
     if (data.success) {
       setMonthlyTransactions(data.data);
     }
   };
 
-  // Fetch category data when selected month changes
+  // Fetch chart data when the selected month or side changes
   useEffect(() => {
     if (selectedMonth) {
       fetchCategoryData(selectedMonth);
       fetchMonthlyTransactions(selectedMonth);
+    } else {
+      setCategoryData([]);
+      setMonthlyTransactions([]);
     }
-  }, [selectedMonth]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedMonth, side]);
 
   const handleSort = (key) => {
     let direction = 'asc';
@@ -367,8 +475,8 @@ function App() {
   };
 
   const resetFilters = () => {
-    setFilters({ budget_type: '', start_date: '', end_date: '', limit: 50, payedOff: 'all' });
-    setTimeout(fetchTransactions, 100);
+    setFilters(defaultFilters);
+    fetchTransactions(defaultFilters);
   };
 
   const formatCurrency = (amount) => {
@@ -395,7 +503,7 @@ function App() {
     e.preventDefault();
     setFormMessage({ type: '', text: '' });
 
-    if (!formData.date || !formData.budget_type || !formData.amount) {
+    if (!formData.date || !formData.category_id || !formData.amount) {
       setFormMessage({ type: 'error', text: 'Please fill in all required fields (Date, Category, Amount)' });
       return;
     }
@@ -415,7 +523,7 @@ function App() {
           date: formData.date,
           name: formData.name || null,
           description: formData.description || null,
-          budget_type: formData.budget_type,
+          category_id: parseInt(formData.category_id),
           amount: parseFloat(formData.amount),
           payedOff: formData.payedOff
         })
@@ -425,14 +533,7 @@ function App() {
 
       if (data.success) {
         setFormMessage({ type: 'success', text: 'Transaction added successfully!' });
-        setFormData({
-          date: new Date().toISOString().split('T')[0],
-          name: '',
-          description: '',
-          budget_type: '',
-          amount: '',
-          payedOff: false
-        });
+        setFormData(emptyForm());
         fetchAllData();
       } else {
         setFormMessage({ type: 'error', text: data.error || 'Failed to add transaction' });
@@ -450,6 +551,8 @@ function App() {
 
     setEditingTransaction({
       ...transaction,
+      originalSide: transaction.side,
+      category_id: transaction.category_id ? String(transaction.category_id) : '',
       date: transaction.date.split('T')[0] // Ensure proper date format
     });
     setActiveTab('edit');
@@ -473,7 +576,7 @@ function App() {
 
   const handleUpdateTransaction = async (e) => {
     e.preventDefault();
-    if (!editingTransaction.date || !editingTransaction.budget_type || !editingTransaction.amount) {
+    if (!editingTransaction.date || !editingTransaction.category_id || !editingTransaction.amount) {
       alert('Please fill in all required fields (Date, Category, Amount)');
       return;
     }
@@ -493,7 +596,7 @@ function App() {
           date: editingTransaction.date,
           name: editingTransaction.name || null,
           description: editingTransaction.description || null,
-          budget_type: editingTransaction.budget_type,
+          category_id: parseInt(editingTransaction.category_id),
           amount: parseFloat(editingTransaction.amount),
           payedOff: editingTransaction.payedOff
         })
@@ -575,7 +678,7 @@ function App() {
               date: transaction.date.split('T')[0],
               name: transaction.name,
               description: transaction.description,
-              budget_type: transaction.budget_type,
+              category_id: transaction.category_id,
               amount: parseFloat(transaction.amount),
               payedOff: true
             })
@@ -695,7 +798,6 @@ function App() {
         date: date,
         name: description || originalDescription || 'Unknown',
         description: originalDescription || description || '',
-        budget_type: "",
         amount: parsedAmount
       });
     }
@@ -737,7 +839,6 @@ function App() {
           date: date,
           name: description || 'Unknown',
           description: description || '',
-          budget_type: "",
           amount: debitAmount
         });
       }
@@ -784,7 +885,7 @@ function App() {
           headers: {
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify({ transactions })
+          body: JSON.stringify({ transactions, side: importSide })
         });
 
         const data = await response.json();
@@ -792,7 +893,7 @@ function App() {
         if (data.success) {
           setImportMessage({
             type: 'success',
-            text: `Successfully imported ${data.imported} transactions! ${data.errors > 0 ? `(${data.errors} errors)` : ''}`
+            text: `Successfully imported ${data.imported} transactions into ${SIDE_LABELS[importSide]} › Uncategorized! ${data.errors > 0 ? `(${data.errors} errors)` : ''}`
           });
           setImportResults(data.details);
           fetchAllData();
@@ -825,6 +926,18 @@ function App() {
     <div className="App">
       {/* Sidebar Navigation */}
       <aside className="sidebar">
+        <div className="side-switcher" role="group" aria-label="Which finances to show">
+          {VIEW_SIDES.map(s => (
+            <button
+              key={s}
+              className={side === s ? 'active' : ''}
+              aria-pressed={side === s}
+              onClick={() => setSide(s)}
+            >
+              {SIDE_LABELS[s]}
+            </button>
+          ))}
+        </div>
         <nav className="sidebar-nav">
           <button
             className={activeTab === 'chart' ? 'active' : ''}
@@ -881,7 +994,7 @@ function App() {
       {/* Category Chart Tab */}
       {activeTab === 'chart' && (
         <div className="tab-content">
-          <h2>Spending by Category</h2>
+          <h2>Spending by Category{side !== 'all' && <span className="side-chip">{SIDE_LABELS[side]}</span>}</h2>
           <div className="chart-controls">
             <label htmlFor="month-select">Select Month: </label>
             <select
@@ -903,12 +1016,12 @@ function App() {
             </select>
           </div>
 
-          {categoryData.length > 0 ? (
+          {chartData.length > 0 ? (
             <div className="chart-container">
               <ResponsiveContainer width="100%" height={400}>
                 <PieChart>
                   <Pie
-                    data={categoryData}
+                    data={chartData}
                     cx="50%"
                     cy="50%"
                     labelLine={false}
@@ -917,7 +1030,7 @@ function App() {
                     fill="#8884d8"
                     dataKey="value"
                   >
-                    {categoryData.map((entry, index) => (
+                    {chartData.map((entry, index) => (
                       <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                     ))}
                   </Pie>
@@ -941,8 +1054,8 @@ function App() {
                     </tr>
                   </thead>
                   <tbody>
-                    {categoryData.map((item, index) => {
-                      const total = categoryData.reduce((sum, i) => sum + i.value, 0);
+                    {chartData.map((item, index) => {
+                      const total = chartData.reduce((sum, i) => sum + i.value, 0);
                       const percentage = ((item.value / total) * 100).toFixed(1);
                       return (
                         <tr key={index}>
@@ -971,7 +1084,7 @@ function App() {
 
           {/* Monthly Transactions Detail */}
           <div className="monthly-transactions">
-            <h3>All Transactions for {(() => {
+            <h3>All Transactions for {selectedMonth && (() => {
               const [year, monthNum] = selectedMonth.split('-');
               const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
               return `${monthNames[parseInt(monthNum) - 1]} ${year}`;
@@ -1006,7 +1119,7 @@ function App() {
                         <td>{formatDate(transaction.date)}</td>
                         <td>{transaction.name}</td>
                         <td>
-                          <span className="badge">{transaction.budget_type}</span>
+                          <span className="badge">{categoryLabel(transaction.budget_type, transaction.side)}</span>
                         </td>
                         <td className="amount">{formatCurrency(transaction.amount)}</td>
                         <td>
@@ -1032,11 +1145,9 @@ function App() {
           <div className="filters-section">
             <h2>Filter Transactions</h2>
             <div className="filters">
-              <select name="budget_type" value={filters.budget_type} onChange={handleFilterChange}>
-                <option value="">All Budget Types</option>
-                {budgetTypes.map(type => (
-                  <option key={type} value={type}>{type}</option>
-                ))}
+              <select name="category_id" value={filters.category_id} onChange={handleFilterChange}>
+                <option value="">All Categories</option>
+                {renderCategoryOptions(visibleCategories)}
               </select>
 
               <input
@@ -1080,7 +1191,7 @@ function App() {
                 <tr>
                   <th>Date</th>
                   <th>Name</th>
-                  <th>Budget Type</th>
+                  <th>Category</th>
                   <th>Amount</th>
                   <th>Status</th>
                   <th>Actions</th>
@@ -1092,7 +1203,7 @@ function App() {
                     <td>{formatDate(transaction.date)}</td>
                     <td>{transaction.name}</td>
                     <td>
-                      <span className="badge">{transaction.budget_type}</span>
+                      <span className="badge">{categoryLabel(transaction.budget_type, transaction.side)}</span>
                     </td>
                     <td className="amount">{formatCurrency(transaction.amount)}</td>
                     <td>
@@ -1127,7 +1238,7 @@ function App() {
       {/* Trends Tab */}
       {activeTab === 'trends' && (
         <div className="tab-content">
-          <h2>Monthly Spending Trends</h2>
+          <h2>Monthly Spending Trends{side !== 'all' && <span className="side-chip">{SIDE_LABELS[side]}</span>}</h2>
           <div className="trends-table">
             <table>
               <thead>
@@ -1156,7 +1267,7 @@ function App() {
       {/* Unpaid Tab */}
       {activeTab === 'unpaid' && (
         <div className="tab-content">
-          <h2>Unpaid Transactions</h2>
+          <h2>Unpaid Transactions{side !== 'all' && <span className="side-chip">{SIDE_LABELS[side]}</span>}</h2>
           <p className="unpaid-summary">
             Total Unpaid: <strong>{unpaidTransactions.length}</strong> transactions -
             <strong className="amount-highlight"> {formatCurrency(unpaidTransactions.reduce((sum, t) => sum + parseFloat(t.amount), 0))}</strong>
@@ -1165,25 +1276,26 @@ function App() {
           {unpaidTransactions.length > 0 ? (
             <div className="unpaid-by-category">
               {(() => {
-                // Group transactions by budget_type
+                // Group transactions by category
                 const grouped = unpaidTransactions.reduce((acc, transaction) => {
-                  const category = transaction.budget_type || 'Uncategorized';
-                  if (!acc[category]) {
-                    acc[category] = [];
+                  const key = String(transaction.category_id);
+                  if (!acc[key]) {
+                    acc[key] = { label: categoryLabel(transaction.budget_type, transaction.side), items: [] };
                   }
-                  acc[category].push(transaction);
+                  acc[key].items.push(transaction);
                   return acc;
                 }, {});
 
                 // Sort categories alphabetically
-                const sortedCategories = Object.keys(grouped).sort();
+                const sortedKeys = Object.keys(grouped).sort((a, b) => grouped[a].label.localeCompare(grouped[b].label));
 
-                return sortedCategories.map((category) => {
-                  const categoryTransactions = grouped[category];
+                return sortedKeys.map((key) => {
+                  const category = grouped[key].label;
+                  const categoryTransactions = grouped[key].items;
                   const categoryTotal = categoryTransactions.reduce((sum, t) => sum + parseFloat(t.amount), 0);
 
                   return (
-                    <div key={category} className="category-group">
+                    <div key={key} className="category-group">
                       <div className="category-header-row">
                         <h3 className="category-header">
                           <span className="category-name">{category}</span>
@@ -1288,19 +1400,20 @@ function App() {
               </div>
 
               <div className="form-group">
-                <label htmlFor="budget_type">Category <span className="required">*</span></label>
+                <label htmlFor="category_id">Category <span className="required">*</span></label>
                 <select
-                  id="budget_type"
-                  name="budget_type"
-                  value={formData.budget_type}
+                  id="category_id"
+                  name="category_id"
+                  value={formData.category_id}
                   onChange={handleFormChange}
                   required
                 >
                   <option value="">Select a category</option>
-                  {budgetTypes.map(type => (
-                    <option key={type} value={type}>{type}</option>
-                  ))}
+                  {renderCategoryOptions(visibleCategories)}
                 </select>
+                {side !== 'all' && (
+                  <p className="form-hint">Showing {SIDE_LABELS[side]} categories. Switch to All in the sidebar to pick from both sides.</p>
+                )}
               </div>
 
               <div className="form-group">
@@ -1362,14 +1475,7 @@ function App() {
                   type="button"
                   className="btn-secondary"
                   onClick={() => {
-                    setFormData({
-                      date: new Date().toISOString().split('T')[0],
-                      name: '',
-                      description: '',
-                      budget_type: '',
-                      amount: '',
-                      payedOff: false
-                    });
+                    setFormData(emptyForm());
                     setFormMessage({ type: '', text: '' });
                   }}
                 >
@@ -1399,18 +1505,25 @@ function App() {
               </div>
 
               <div className="form-group">
-                <label htmlFor="edit-budget_type">Category <span className="required">*</span></label>
+                <label htmlFor="edit-category_id">Category <span className="required">*</span></label>
                 <select
-                  id="edit-budget_type"
-                  value={editingTransaction.budget_type}
-                  onChange={(e) => setEditingTransaction({ ...editingTransaction, budget_type: e.target.value })}
+                  id="edit-category_id"
+                  value={editingTransaction.category_id}
+                  onChange={(e) => setEditingTransaction({ ...editingTransaction, category_id: e.target.value })}
                   required
                 >
                   <option value="">Select a category</option>
-                  {budgetTypes.map(type => (
-                    <option key={type} value={type}>{type}</option>
-                  ))}
+                  {renderCategoryOptions(categories)}
                 </select>
+                {(() => {
+                  const picked = categoriesById.get(parseInt(editingTransaction.category_id));
+                  if (!picked || !editingTransaction.originalSide || picked.side === editingTransaction.originalSide) return null;
+                  return (
+                    <p className="form-warning">
+                      ⚠️ This moves the transaction ({formatMoney(editingTransaction.amount)}) from {SIDE_LABELS[editingTransaction.originalSide]} to {SIDE_LABELS[picked.side]}.
+                    </p>
+                  );
+                })()}
               </div>
 
               <div className="form-group">
@@ -1483,12 +1596,32 @@ function App() {
               <select
                 id="import-type"
                 value={importType}
-                onChange={(e) => setImportType(e.target.value)}
+                onChange={(e) => {
+                  setImportType(e.target.value);
+                  setImportSide(IMPORT_DEFAULT_SIDE[e.target.value] || 'personal');
+                }}
                 className="import-type-selector"
               >
                 <option value="usaa">USAA</option>
                 <option value="citi">Citi Bank</option>
               </select>
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="import-side">Import into</label>
+              <select
+                id="import-side"
+                value={importSide}
+                onChange={(e) => setImportSide(e.target.value)}
+                className="import-type-selector"
+              >
+                {SIDES.map(s => (
+                  <option key={s} value={s}>{SIDE_LABELS[s]}</option>
+                ))}
+              </select>
+              <p className="form-hint">
+                Imported rows go into {SIDE_LABELS[importSide]} › Uncategorized. Default for this bank: {SIDE_LABELS[IMPORT_DEFAULT_SIDE[importType]]}.
+              </p>
             </div>
 
             <div className="import-instructions">
@@ -1581,7 +1714,7 @@ function App() {
                         <tr key={index}>
                           <td>{formatDate(tx.date)}</td>
                           <td>{tx.name}</td>
-                          <td><span className="badge">{tx.budget_type}</span></td>
+                          <td><span className="badge">{categoryLabel(tx.budget_type, tx.side)}</span></td>
                           <td className="amount">{formatCurrency(tx.amount)}</td>
                         </tr>
                       ))}
@@ -1600,7 +1733,7 @@ function App() {
       {/* Manage Categories Tab */}
       {activeTab === 'categories' && (
         <div className="tab-content">
-          <h2>Manage Categories</h2>
+          <h2>Manage Categories{side !== 'all' && <span className="side-chip">{SIDE_LABELS[side]}</span>}</h2>
 
           {categoryMessage.text && (
             <div className={`form-message ${categoryMessage.type}`}>
@@ -1617,23 +1750,33 @@ function App() {
               maxLength={100}
               aria-label="New category name"
             />
+            <select
+              value={newCategorySide}
+              onChange={(e) => setNewCategorySide(e.target.value)}
+              aria-label="Side for the new category"
+            >
+              {SIDES.map(s => (
+                <option key={s} value={s}>{SIDE_LABELS[s]}</option>
+              ))}
+            </select>
             <button type="submit" className="btn-primary">Add Category</button>
           </form>
 
-          {categories.length === 0 ? (
+          {visibleCategories.length === 0 ? (
             <p className="no-data">No categories yet. Add one above.</p>
           ) : (
             <table className="categories-table">
               <thead>
                 <tr>
                   <th>Category</th>
+                  {side === 'all' && <th>Side</th>}
                   <th>Transactions</th>
                   <th>Total</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {categories.map((category) => (
+                {visibleCategories.map((category) => (
                   <tr key={category.id}>
                     <td>
                       {renamingCategory && renamingCategory.id === category.id ? (
@@ -1656,23 +1799,42 @@ function App() {
                         <span className="badge">{category.name}</span>
                       )}
                     </td>
+                    {side === 'all' && (
+                      <td><span className={`side-tag side-${category.side}`}>{SIDE_LABELS[category.side]}</span></td>
+                    )}
                     <td>{category.transaction_count}</td>
                     <td className="amount">{formatCurrency(category.total_amount)}</td>
                     <td className="actions-cell">
-                      <button
-                        className="btn-icon btn-edit"
-                        onClick={() => setRenamingCategory({ id: category.id, name: category.name })}
-                        title="Rename category"
-                      >
-                        ✏️
-                      </button>
-                      <button
-                        className="btn-icon btn-delete"
-                        onClick={() => openDeleteCategory(category)}
-                        title="Delete category"
-                      >
-                        🗑️
-                      </button>
+                      {category.is_system ? (
+                        <span className="system-note" title="Built-in: imports land here, and it can't be renamed, moved or deleted">🔒 Built-in</span>
+                      ) : (
+                        <>
+                          <button
+                            className="btn-icon btn-edit"
+                            onClick={() => setRenamingCategory({ id: category.id, name: category.name })}
+                            title="Rename category"
+                            aria-label={`Rename ${category.name}`}
+                          >
+                            ✏️
+                          </button>
+                          <button
+                            className="btn-icon btn-edit"
+                            onClick={() => handleMoveCategorySide(category)}
+                            title={`Move to ${SIDE_LABELS[category.side === 'personal' ? 'shared' : 'personal']}`}
+                            aria-label={`Move ${category.name} to ${SIDE_LABELS[category.side === 'personal' ? 'shared' : 'personal']}`}
+                          >
+                            ⇄
+                          </button>
+                          <button
+                            className="btn-icon btn-delete"
+                            onClick={() => openDeleteCategory(category)}
+                            title="Delete category"
+                            aria-label={`Delete ${category.name}`}
+                          >
+                            🗑️
+                          </button>
+                        </>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -1680,7 +1842,7 @@ function App() {
             </table>
           )}
           <p className="form-hint">
-            Renaming a category updates every transaction that uses it.
+            ⇄ moves a category and all of its transactions to the other side. Each side's Uncategorized is where imports land.
           </p>
         </div>
       )}
@@ -1693,8 +1855,9 @@ function App() {
             {deletingCategory.transaction_count > 0 ? (
               <>
                 <p>
-                  <strong>{deletingCategory.name}</strong> is used by {deletingCategory.transaction_count} transaction
-                  {deletingCategory.transaction_count === 1 ? '' : 's'}. Choose a category to move them to:
+                  <strong>{deletingCategory.name}</strong> ({SIDE_LABELS[deletingCategory.side]}) is used by{' '}
+                  {plural(deletingCategory.transaction_count, 'transaction')} ({formatCurrency(deletingCategory.total_amount)}).
+                  Choose a category to move them to:
                 </p>
                 <div className="form-group">
                   <select
@@ -1703,16 +1866,18 @@ function App() {
                     aria-label="Move transactions to"
                   >
                     <option value="">Select a category</option>
-                    {categories
-                      .filter(c => c.id !== deletingCategory.id)
-                      .map(c => (
-                        <option key={c.id} value={c.name}>{c.name}</option>
-                      ))}
+                    {renderCategoryOptions(categories.filter(c => c.id !== deletingCategory.id))}
                   </select>
                 </div>
+                {reassignCategory && reassignCategory.side !== deletingCategory.side && (
+                  <p className="form-warning">
+                    ⚠️ This moves {plural(deletingCategory.transaction_count, 'transaction')} ({formatCurrency(deletingCategory.total_amount)})
+                    from {SIDE_LABELS[deletingCategory.side]} to {SIDE_LABELS[reassignCategory.side]}.
+                  </p>
+                )}
               </>
             ) : (
-              <p>Delete the category <strong>{deletingCategory.name}</strong>? No transactions use it.</p>
+              <p>Delete the {SIDE_LABELS[deletingCategory.side].toLowerCase()} category <strong>{deletingCategory.name}</strong>? No transactions use it.</p>
             )}
             <div className="modal-actions">
               <button
@@ -1739,7 +1904,7 @@ function App() {
             <div className="transaction-details">
               <p><strong>Date:</strong> {formatDate(showDeleteConfirm.date)}</p>
               <p><strong>Name:</strong> {showDeleteConfirm.name}</p>
-              <p><strong>Category:</strong> {showDeleteConfirm.budget_type}</p>
+              <p><strong>Category:</strong> {categoryLabel(showDeleteConfirm.budget_type, showDeleteConfirm.side)} ({SIDE_LABELS[showDeleteConfirm.side]})</p>
               <p><strong>Amount:</strong> {formatCurrency(showDeleteConfirm.amount)}</p>
             </div>
             <div className="modal-actions">

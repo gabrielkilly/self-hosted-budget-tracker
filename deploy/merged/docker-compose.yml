@@ -1,0 +1,67 @@
+# Merged budget tracker: personal + shared finances in one app.
+# Serves budget.nabitat.me (frontend, port 3020) and budgetapi.nabitat.me (API, port 3021),
+# the ports the old shared stack used. Copy this folder to /docker/budget-tracker and
+# create .env from .env.example next to it. See CUTOVER.md.
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: budget-tracker-postgres-merged
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: budget_tracker_merged
+    ports:
+      # Localhost only: used by the one-time merge script and backups
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - budget-tracker-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d budget_tracker_merged"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  backend:
+    image: ghcr.io/gabrielkilly/budget-tracker-backend:${APP_VERSION}
+    container_name: budget-tracker-backend-merged
+    environment:
+      - PORT=3001
+      - HOST=0.0.0.0
+      - NODE_ENV=development
+      - DB_TYPE=postgres
+      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/budget_tracker_merged
+      - CORS_ORIGINS=https://budget.nabitat.me,http://budget.nabitat.me,http://192.168.4.88:3020
+    ports:
+      - "3021:3001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - budget-tracker-network
+    restart: unless-stopped
+
+  frontend:
+    image: ghcr.io/gabrielkilly/budget-tracker-frontend:${APP_VERSION}
+    container_name: budget-tracker-frontend-merged
+    environment:
+      - REACT_APP_API_URL=https://budgetapi.nabitat.me/api
+      - BROWSER=none
+    ports:
+      - "3020:3000"
+    depends_on:
+      - backend
+    networks:
+      - budget-tracker-network
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+    driver: local
+
+networks:
+  budget-tracker-network:
+    driver: bridge
