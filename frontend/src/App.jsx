@@ -13,7 +13,7 @@ const SIDES = ['personal', 'shared'];
 const SIDE_LABELS = { all: 'All', personal: 'Personal', shared: 'Shared' };
 
 // Side each import type defaults to (can be changed per file on the Import page)
-const IMPORT_DEFAULT_SIDE = { usaa: 'personal', citi: 'shared' };
+const IMPORT_DEFAULT_SIDE = { usaa: 'shared', citi: 'personal' };
 
 const emptyForm = () => ({
   date: new Date().toISOString().split('T')[0],
